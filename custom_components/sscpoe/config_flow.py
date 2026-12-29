@@ -6,7 +6,7 @@ from homeassistant.helpers.selector import (
     NumberSelectorConfig,
     NumberSelectorMode,
 )
-from homeassistant.config_entries import ConfigFlow, ConfigEntry, CONN_CLASS_CLOUD_POLL
+from homeassistant.config_entries import ConfigFlow, ConfigEntry
 from homeassistant.const import (
     CONF_ID,
     CONF_IP_ADDRESS,
@@ -49,8 +49,6 @@ ACTION_SELECT_IF = "select_if"
 
 class SSCPOE_ConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 4
-
-    # CONNECTION_CLASS = CONN_CLASS_CLOUD_POLL
 
     local_devices: list[dict] = None
     interfaces: list[str] = None
