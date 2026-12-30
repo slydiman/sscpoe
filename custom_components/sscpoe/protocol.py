@@ -513,9 +513,7 @@ class SSCPOE_session:
         response = None
         for attempt in range(3):
             try:
-                if self._session is None:
-                    self._session = requests.Session()
-                response = self._session.post(
+                response = requests.post(
                     url,
                     headers=headers,
                     json=data,
@@ -524,12 +522,6 @@ class SSCPOE_session:
                 )
                 break
             except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
-                if self._session:
-                    try:
-                        self._session.close()
-                    except Exception:
-                        pass
-                    self._session = None
                 if attempt < 2:
                     LOGGER.debug(
                         f"SSCPOE_web_request({ip}, {callcmd}): retrying (attempt {attempt+1}/3) after {type(e).__name__}: {e}"
@@ -541,23 +533,10 @@ class SSCPOE_session:
                 )
                 return None, str(e)
             except Exception as e:
-                if self._session:
-                    try:
-                        self._session.close()
-                    except Exception:
-                        pass
-                    self._session = None
                 LOGGER.error(
                     f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): exception {e}"
                 )
                 return None, str(e)
-            finally:
-                if self._session:
-                    try:
-                        self._session.close()
-                    except Exception:
-                        pass
-                    self._session = None
 
         if response is None:
             return None, "no response"
@@ -578,7 +557,7 @@ class SSCPOE_session:
             errcode = j.get("errcode", 0)
             err = SSCPOE_errcode.get(errcode, j.get("errmsg", f"errcode {errcode}"))
             if callcmd == SSCPOE_web_cmd.login:
-                cookies = response.cookies.get_dict() if response else {}
+                cookies = response.cookies.get_dict()
                 new_uid = list(cookies.keys())[-1] if cookies else None
                 if not new_uid and uid and (j.get("calldata", {}).get("login") == "success" or errcode == 0):
                     new_uid = uid

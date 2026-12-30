@@ -104,8 +104,7 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                 # and start a config flow with SOURCE_REAUTH (async_step_reauth)
                 raise ConfigEntryAuthFailed from ex
             else:  # ApiError or TimeoutError
-                if self._uid_write:
-                    self.write_token()
+                self.write_token()
                 raise UpdateFailed(f"Error communicating with API: {str(ex)}")
         self.write_token()
 
@@ -321,14 +320,13 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                     return await self.hass.async_add_executor_job(
                         self._switch_poe, pid, sn, index, poec
                     )
+        except ApiAuthError as ex:
+            self._uid = None
+            self._uid_write = True
+            self.write_token()
+            raise ConfigEntryAuthFailed from ex
         except Exception as ex:  # ApiError or TimeoutError
-            if isinstance(ex, ApiAuthError):
-                self._uid = None
-                self._uid_write = True
-                self.write_token()
-                raise ConfigEntryAuthFailed from ex
-            if self._uid_write:
-                self.write_token()
+            self.write_token()
             raise UpdateFailed(f"Error communicating with API: {str(ex)}")
 
     async def _async_switch_extend(
@@ -341,14 +339,13 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                     return await self.hass.async_add_executor_job(
                         self._switch_extend, pid, sn, index, extend
                     )
+        except ApiAuthError as ex:
+            self._uid = None
+            self._uid_write = True
+            self.write_token()
+            raise ConfigEntryAuthFailed from ex
         except Exception as ex:  # ApiError or TimeoutError
-            if isinstance(ex, ApiAuthError):
-                self._uid = None
-                self._uid_write = True
-                self.write_token()
-                raise ConfigEntryAuthFailed from ex
-            if self._uid_write:
-                self.write_token()
+            self.write_token()
             raise UpdateFailed(f"Error communicating with API: {str(ex)}")
 
     def _switch_poe(self, pid: str, sn: str, index: int, poec: bool) -> None:
