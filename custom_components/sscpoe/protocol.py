@@ -486,7 +486,7 @@ class SSCPOE_session:
     def web_request(self, ip: str, uid: str, callcmd: int, calldata=None):
         headers = {
             "X-Requested-With": "XMLHttpRequest",
-            "Connection": "keep-alive",
+            "Connection": "close",
             "User-Agent": _USER_AGENT,
             "Content-Type": "application/json; charset=UTF-8",
             "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -499,12 +499,6 @@ class SSCPOE_session:
 
         if uid:
             headers["Cookie"] = f"{uid}="
-        #        cookie = ""
-        #        for i, key in enumerate(uid):
-        #            if cookie:
-        #                cookie += "; "
-        #            cookie += f"{key}="
-        #        headers["Cookie"] = cookie
 
         data = {"callcmd": callcmd}
         if calldata:
@@ -516,37 +510,36 @@ class SSCPOE_session:
 
         LOGGER.debug(f"SSCPOE_web_request({ip}, {uid}, {callcmd}, {calldata})...")
 
-        try:
-            if self._session is None:
-                self._session = requests.Session()
-            response = self._session.post(
-                url,
-                headers=headers,
-                json=data,
-                verify=False,
-                timeout=(10, 10),
-            )
-        except requests.exceptions.ConnectionError as e:
-            LOGGER.error(
-                f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): ConnectionError {str(e)}"
-            )
-            self._session.close()
-            self._session = None
-            return None, str(e)
-        except requests.exceptions.ReadTimeout as e:
-            LOGGER.error(
-                f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): ReadTimeout {str(e)}"
-            )
-            self._session.close()
-            self._session = None
-            return None, str(e)
-        except Exception as e:
-            LOGGER.error(
-                f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): exception {e}"
-            )
-            self._session.close()
-            self._session = None
-            return None, str(e)
+        response = None
+        for attempt in range(3):
+            try:
+                response = requests.post(
+                    url,
+                    headers=headers,
+                    json=data,
+                    verify=False,
+                    timeout=(5, 5),
+                )
+                break
+            except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+                if attempt < 2:
+                    LOGGER.debug(
+                        f"SSCPOE_web_request({ip}, {callcmd}): retrying (attempt {attempt+1}/3) after {type(e).__name__}: {e}"
+                    )
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                LOGGER.warning(
+                    f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): Connection failed after 3 attempts: {e}"
+                )
+                return None, str(e)
+            except Exception as e:
+                LOGGER.error(
+                    f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): exception {e}"
+                )
+                return None, str(e)
+
+        if response is None:
+            return None, "no response"
 
         if response.status_code != requests.codes.ok:
             LOGGER.warning(
@@ -564,16 +557,18 @@ class SSCPOE_session:
             errcode = j.get("errcode", 0)
             err = SSCPOE_errcode.get(errcode, j.get("errmsg", f"errcode {errcode}"))
             if callcmd == SSCPOE_web_cmd.login:
-                cookies = self._session.cookies.get_dict()
-                uid = list(cookies.keys())[-1] if cookies else None
+                cookies = response.cookies.get_dict()
+                new_uid = list(cookies.keys())[-1] if cookies else None
+                if not new_uid and uid and (j.get("calldata", {}).get("login") == "success" or errcode == 0):
+                    new_uid = uid
                 LOGGER.debug(
-                    f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): {j}, uid: {uid}, err: {err}"
+                    f"SSCPOE_web_request({ip}, {callcmd}, {calldata}): {j}, uid: {new_uid}, err: {err}"
                 )
                 if err == "invalid_arg":
                     err = "wrong_password"
-                if uid is None:
+                if new_uid is None:
                     return None, err or "unknown"
-                return uid, err
+                return new_uid, err
 
             data = j.get("data")
             if err or data is None:
@@ -667,7 +662,14 @@ class SSCPOE_session:
         return False
 
     def web_login(self, ip: str, password: str, uid: str = None):
-        return self.web_request(ip, uid, SSCPOE_web_cmd.login, {"password": password})
+        if uid:
+            res_uid, err = self.web_request(ip, uid, SSCPOE_web_cmd.login, {"password": password})
+            if res_uid is not None:
+                return res_uid, err
+            LOGGER.debug(
+                f"web_login with existing uid failed ({err}), falling back to fresh login without uid"
+            )
+        return self.web_request(ip, None, SSCPOE_web_cmd.login, {"password": password})
 
     def cloud_request(self, act: str, dt, key: str, uid: str):
         _key = strToUtf8Bytes(key)
