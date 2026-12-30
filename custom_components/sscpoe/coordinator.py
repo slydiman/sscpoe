@@ -104,10 +104,8 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                 # and start a config flow with SOURCE_REAUTH (async_step_reauth)
                 raise ConfigEntryAuthFailed from ex
             else:  # ApiError or TimeoutError
-                if not self._email:  # Don't relogin the cloud account
-                    self._uid = None
-                    self._uid_write = True
-                self.write_token()
+                if self._uid_write:
+                    self.write_token()
                 raise UpdateFailed(f"Error communicating with API: {str(ex)}")
         self.write_token()
 
@@ -174,6 +172,7 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
             )
 
     def _update_data_web(self) -> None:
+        j = None
         for i in range(2):
             if self._uid is not None:
                 j, err = self._session.web_request(
@@ -181,21 +180,35 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                 )
                 if j is not None:
                     break
-                self._uid = None
-                self._uid_write = True
-                if i > 0:
-                    raise ApiError(
-                        f"SSCPOE_web_request({self._ip}, {SSCPOE_web_cmd.get_detail}) err={err}"
-                    )
-            self._uid, err = self._session.web_login(
-                self._ip, self._password, self._uid
+                LOGGER.debug(
+                    f"Detail request failed for {self._ip} (attempt {i+1}/2, err={err}), attempting re-authentication."
+                )
+
+            # Attempt login/reauth, passing current token if available
+            old_uid = self._uid
+            new_uid, err = self._session.web_login(
+                self._ip, self._password, old_uid
             )
-            if self._uid is None:
+            if new_uid is not None:
+                self._uid = new_uid
+                self._uid_write = True
+                j, err = self._session.web_request(
+                    self._ip, self._uid, SSCPOE_web_cmd.get_detail
+                )
+                if j is not None:
+                    break
+            else:
                 if err == "wrong_password":
                     raise ApiAuthError(f"web_login(ip={self._ip}), err={err}")
-                else:
-                    raise ApiError(f"web_login(ip={self._ip}), err={err}")
-            self._uid_write = True
+                LOGGER.debug(f"web_login failed for {self._ip}: {err}")
+
+            if i > 0 and j is None:
+                raise ApiError(
+                    f"SSCPOE_web_request({self._ip}, {SSCPOE_web_cmd.get_detail}) err={err}"
+                )
+
+        if j is None:
+            raise ApiError(f"Failed to fetch switch data for {self._ip}")
 
         detail = j["calldata"]
         _sn = detail["sn"]
@@ -309,9 +322,13 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                         self._switch_poe, pid, sn, index, poec
                     )
         except Exception as ex:  # ApiError or TimeoutError
-            if not self._email:  # Don't relogin the cloud account
+            if isinstance(ex, ApiAuthError):
                 self._uid = None
                 self._uid_write = True
+                self.write_token()
+                raise ConfigEntryAuthFailed from ex
+            if self._uid_write:
+                self.write_token()
             raise UpdateFailed(f"Error communicating with API: {str(ex)}")
 
     async def _async_switch_extend(
@@ -325,9 +342,13 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
                         self._switch_extend, pid, sn, index, extend
                     )
         except Exception as ex:  # ApiError or TimeoutError
-            if not self._email:  # Don't relogin the cloud account
+            if isinstance(ex, ApiAuthError):
                 self._uid = None
                 self._uid_write = True
+                self.write_token()
+                raise ConfigEntryAuthFailed from ex
+            if self._uid_write:
+                self.write_token()
             raise UpdateFailed(f"Error communicating with API: {str(ex)}")
 
     def _switch_poe(self, pid: str, sn: str, index: int, poec: bool) -> None:
@@ -375,15 +396,38 @@ class SSCPOE_Coordinator(DataUpdateCoordinator):
         return 0
 
     def _switch_web(self, opcode: int) -> int:
-        if self._uid is None:
-            return -1
-        j, err = self._session.web_request(
-            self._ip, self._uid, SSCPOE_web_cmd.set_poe_duplex, {"opcode": opcode}
-        )
-        if j is None:
-            raise ApiError(
-                f"SSCPOE_web_request({self._ip}, {SSCPOE_web_cmd.set_poe_duplex}, opcode: {opcode}) err={err}"
+        for i in range(2):
+            if self._uid is not None:
+                j, err = self._session.web_request(
+                    self._ip, self._uid, SSCPOE_web_cmd.set_poe_duplex, {"opcode": opcode}
+                )
+                if j is not None:
+                    return 0
+                LOGGER.debug(
+                    f"Switch command failed for {self._ip} (attempt {i+1}/2, err={err}), attempting re-authentication."
+                )
+
+            old_uid = self._uid
+            new_uid, err = self._session.web_login(
+                self._ip, self._password, old_uid
             )
+            if new_uid is not None:
+                self._uid = new_uid
+                self._uid_write = True
+                j, err = self._session.web_request(
+                    self._ip, self._uid, SSCPOE_web_cmd.set_poe_duplex, {"opcode": opcode}
+                )
+                if j is not None:
+                    return 0
+            else:
+                if err == "wrong_password":
+                    raise ApiAuthError(f"web_login(ip={self._ip}), err={err}")
+                LOGGER.debug(f"web_login failed for {self._ip}: {err}")
+
+            if i > 0:
+                raise ApiError(
+                    f"SSCPOE_web_request({self._ip}, {SSCPOE_web_cmd.set_poe_duplex}, opcode: {opcode}) err={err}"
+                )
         return 0
 
     def _switch_cloud(self, pid: str, sn: str, opcode: int) -> int:
